@@ -64,10 +64,13 @@ class NoNetBluetoothController(
         val peerId: String,
         val username: String,
         val publicKey: String,
-        val bluetoothAddress: String,
-        val viaGattClient: Boolean,
+        val clientAddress: String?,
+        val serverAddress: String?,
         val connectedAtMs: Long = System.currentTimeMillis()
-    )
+    ) {
+        val primaryAddress: String
+            get() = clientAddress ?: serverAddress.orEmpty()
+    }
 
     // peerId -> ActivePeerLink
     private val activeLinks = ConcurrentHashMap<String, ActivePeerLink>()
@@ -171,7 +174,7 @@ class NoNetBluetoothController(
                 DiscoveredDevice(
                     deviceId = link.peerId,
                     deviceName = link.username,
-                    bluetoothAddress = link.bluetoothAddress,
+                    bluetoothAddress = link.primaryAddress,
                     rssi = -55,
                     lastSeen = link.connectedAtMs,
                     connectionStatus = if (relayingIds.contains(link.peerId)) {
@@ -396,8 +399,14 @@ class NoNetBluetoothController(
             peerRepository.updatePeerTrust(peerId, TrustStatus.BLOCKED)
             val link = activeLinks.remove(peerId)
             if (link != null) {
-                addressToPeerId.remove(link.bluetoothAddress)
-                gattClientManager.disconnect(link.bluetoothAddress)
+                link.clientAddress?.let {
+                    addressToPeerId.remove(it)
+                    gattClientManager.disconnect(it)
+                }
+                link.serverAddress?.let {
+                    addressToPeerId.remove(it)
+                    gattClientManager.disconnect(it)
+                }
                 _connectedPeerIds.value = activeLinks.keys.toSet()
             }
             _pendingRequests.value = _pendingRequests.value.filterNot { it.peerId == peerId }
@@ -554,8 +563,15 @@ class NoNetBluetoothController(
     private suspend fun onClientChannelReady(device: BluetoothDevice) {
         val pendingAccept = pendingAcceptPackets.remove(device.address)
         if (pendingAccept != null) {
+            val peerId = addressToPeerId[device.address] ?: pendingAccept.receiverId.takeIf { it.isNotBlank() }
+            if (peerId != null) {
+                val existing = activeLinks[peerId]
+                if (existing != null) {
+                    activeLinks[peerId] = existing.copy(clientAddress = device.address)
+                    addressToPeerId[device.address] = peerId
+                }
+            }
             gattClientManager.sendPacket(device.address, pendingAccept)
-            val peerId = addressToPeerId[device.address]
             if (peerId != null) {
                 flushPendingAndCarryBufferToPeer(peerId)
             }
@@ -675,11 +691,19 @@ class NoNetBluetoothController(
             return
         }
         val alreadyConnected = activeLinks.containsKey(packet.senderId)
+        // Preserve our existing outbound GATT Client address if we initiated Connect to a different RPA
+        val existingClientAddr = activeLinks[packet.senderId]?.clientAddress
+            ?: _connectingAddresses.value.firstOrNull { gattClientManager.isConnected(it) }
+            ?: scannerManager.discoveredDevices.value
+                .firstOrNull { it.advertisedDeviceId.take(8).equals(packet.senderId.take(8), ignoreCase = true) }
+                ?.bluetoothAddress
+                ?.takeIf { gattClientManager.isConnected(it) }
+
         peerRepository.upsertPeer(
             peerId = packet.senderId,
             username = packet.senderName,
             publicKey = packet.senderPublicKey,
-            bluetoothAddress = address,
+            bluetoothAddress = existingClientAddr ?: address,
             trustStatus = TrustStatus.TRUSTED
         )
         registerAuthenticatedLink(
@@ -687,8 +711,10 @@ class NoNetBluetoothController(
             username = packet.senderName,
             publicKey = packet.senderPublicKey,
             bluetoothAddress = address,
-            viaGattClient = fromGattClient || gattClientManager.isConnected(address)
+            viaGattClient = fromGattClient || gattClientManager.isConnected(address),
+            explicitClientAddress = existingClientAddr
         )
+        _connectingAddresses.value = emptySet()
         if (!alreadyConnected) {
             _statusBanner.value = "Connected to ${packet.senderName}"
         }
@@ -928,16 +954,25 @@ class NoNetBluetoothController(
         username: String,
         publicKey: String,
         bluetoothAddress: String,
-        viaGattClient: Boolean
+        viaGattClient: Boolean,
+        explicitClientAddress: String? = null
     ) {
+        val prev = activeLinks[peerId]
+        val clientAddr = explicitClientAddress
+            ?: (if (viaGattClient || gattClientManager.isConnected(bluetoothAddress)) bluetoothAddress else null)
+            ?: prev?.clientAddress
+        val serverAddr = (if (!viaGattClient || gattServerManager.hasConnectedClient(bluetoothAddress)) bluetoothAddress else null)
+            ?: prev?.serverAddress
+
         activeLinks[peerId] = ActivePeerLink(
             peerId = peerId,
             username = username,
             publicKey = publicKey,
-            bluetoothAddress = bluetoothAddress,
-            viaGattClient = viaGattClient
+            clientAddress = clientAddr,
+            serverAddress = serverAddr
         )
-        addressToPeerId[bluetoothAddress] = peerId
+        clientAddr?.let { addressToPeerId[it] = peerId }
+        serverAddr?.let { addressToPeerId[it] = peerId }
         _connectedPeerIds.value = activeLinks.keys.toSet()
         scope.launch {
             peerRepository.upsertDiscoveredDevice(
@@ -953,7 +988,18 @@ class NoNetBluetoothController(
         _connectingAddresses.value = _connectingAddresses.value - address
         val peerId = addressToPeerId.remove(address)
         if (peerId != null) {
-            activeLinks.remove(peerId)
+            val link = activeLinks[peerId]
+            if (link != null) {
+                val remainingClient = if (link.clientAddress == address) null else link.clientAddress
+                val remainingServer = if (link.serverAddress == address) null else link.serverAddress
+                val stillAlive = (remainingClient != null && gattClientManager.isConnected(remainingClient)) ||
+                    (remainingServer != null && gattServerManager.hasConnectedClient(remainingServer))
+                if (stillAlive) {
+                    activeLinks[peerId] = link.copy(clientAddress = remainingClient, serverAddress = remainingServer)
+                } else {
+                    activeLinks.remove(peerId)
+                }
+            }
             _connectedPeerIds.value = activeLinks.keys.toSet()
         }
         // Restart BLE advertising after disconnect (budget BLE chips often pause advertising on disconnect)
@@ -968,7 +1014,30 @@ class NoNetBluetoothController(
 
     private suspend fun sendPacketToPeer(peerId: String, packet: MeshPacket): Boolean {
         val link = activeLinks[peerId] ?: return false
-        return sendRawToAddress(link.bluetoothAddress, packet)
+        // 1. Prefer proven outbound GATT Client writeCharacteristic(RX)
+        link.clientAddress?.let { addr ->
+            if (gattClientManager.isConnected(addr) && gattClientManager.sendPacket(addr, packet)) {
+                return true
+            }
+        }
+        // 2. Try serverAddress via GATT Client if reverse client is connected on that address
+        link.serverAddress?.let { addr ->
+            if (gattClientManager.isConnected(addr) && gattClientManager.sendPacket(addr, packet)) {
+                return true
+            }
+        }
+        // 3. Fall back to GATT Server outbox (Read-Pull + Wake-Notify)
+        link.serverAddress?.let { addr ->
+            if (gattServerManager.hasConnectedClient(addr) && gattServerManager.sendPacketToClient(addr, packet)) {
+                return true
+            }
+        }
+        link.clientAddress?.let { addr ->
+            if (gattServerManager.hasConnectedClient(addr) && gattServerManager.sendPacketToClient(addr, packet)) {
+                return true
+            }
+        }
+        return false
     }
 
     private suspend fun sendRawToAddress(address: String, packet: MeshPacket): Boolean {
