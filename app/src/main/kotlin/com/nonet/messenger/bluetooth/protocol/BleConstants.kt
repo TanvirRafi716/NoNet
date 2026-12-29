@@ -31,5 +31,5 @@ object BleConstants {
     const val MESSAGE_EXPIRATION_MS = 24 * 60 * 60 * 1000L // 24 hours
     const val DEVICE_STALE_TIMEOUT_MS = 25_000L
     const val CONNECTION_TIMEOUT_MS = 30_000L
-    const val WRITE_TIMEOUT_MS = 5_000L
+    const val WRITE_TIMEOUT_MS = 2_000L
 }

@@ -368,8 +368,17 @@ class NoNetBluetoothController(
                 receiverId = request.peerId,
                 localName = localUser?.username ?: "NoNet Node"
             )
-            // Send HANDSHAKE_ACCEPT over the established single GATT link (Server Outbox Read-Pull + Wake-Notify)
+            // Path 1: Enqueue in GATT Server outbox (read-pull + wake-notify)
             sendRawToAddress(request.bluetoothAddress, acceptPacket)
+
+            // Path 2: Reverse GATT Client writeCharacteristic(RX) — guarantees HANDSHAKE_ACCEPT
+            // and bidirectional messaging even on devices (like Samsung Unisoc) where Server->Client fails
+            val remoteDevice = remoteDevices[request.bluetoothAddress]
+                ?: runCatching { permissionHelper.bluetoothAdapter?.getRemoteDevice(request.bluetoothAddress) }.getOrNull()
+            if (remoteDevice != null && !gattClientManager.isConnected(request.bluetoothAddress)) {
+                pendingAcceptPackets[request.bluetoothAddress] = acceptPacket
+                gattClientManager.connect(remoteDevice)
+            }
 
             _statusBanner.value = "Connected to ${request.username}"
             flushPendingAndCarryBufferToPeer(request.peerId)
@@ -661,6 +670,11 @@ class NoNetBluetoothController(
                 localName = localUser?.username ?: "NoNet Node"
             )
             sendRawToAddress(address, accept)
+            val remoteDevice = remoteDevices[address]
+            if (remoteDevice != null && !gattClientManager.isConnected(address)) {
+                pendingAcceptPackets[address] = accept
+                gattClientManager.connect(remoteDevice)
+            }
             flushPendingAndCarryBufferToPeer(packet.senderId)
         } else {
             val req = PendingConnectionRequest(
