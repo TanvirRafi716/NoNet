@@ -11,6 +11,7 @@ An Android-first, offline-only peer-to-peer Bluetooth messenger with end-to-end 
 ![UI](https://img.shields.io/badge/UI-Jetpack%20Compose-F4F7F2?style=flat-square&labelColor=111512)
 ![Transport](https://img.shields.io/badge/Transport-BLE%20%2B%20GATT-B6F36A?style=flat-square&labelColor=111512)
 ![Version](https://img.shields.io/badge/Version-1.2.0-75D6A0?style=flat-square&labelColor=111512)
+[![Download APK](https://img.shields.io/badge/Download-NoNet%20v1.2.0%20APK-B6F36A?style=flat-square&labelColor=111512)](https://github.com/TanvirRafi716/NoNet/releases/latest)
 
 </div>
 
