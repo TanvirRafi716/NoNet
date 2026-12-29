@@ -410,8 +410,18 @@ class GattClientManager(
 
     @SuppressLint("MissingPermission")
     private fun negotiateMtuThenReady(gatt: BluetoothGatt, device: BluetoothDevice) {
-        // With atomic 20-byte BLE frames, we don't need fragile MTU negotiation to start the channel.
-        markChannelReadyOnce(device)
+        val address = device.address
+        val requested = runCatching { gatt.requestMtu(BleConstants.REQUESTED_MTU) }.getOrDefault(false)
+        if (!requested) {
+            markChannelReadyOnce(device)
+            return
+        }
+        scope.launch {
+            delay(1_000L)
+            if (sessions[address]?.ready == false) {
+                markChannelReadyOnce(device)
+            }
+        }
     }
 
     private fun markChannelReadyOnce(device: BluetoothDevice) {

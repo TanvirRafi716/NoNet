@@ -45,7 +45,7 @@ data class MeshPacket(
     companion object {
         private val json = Json {
             ignoreUnknownKeys = true
-            encodeDefaults = true
+            encodeDefaults = false
         }
 
         fun fromJsonBytes(bytes: ByteArray): MeshPacket? = runCatching {

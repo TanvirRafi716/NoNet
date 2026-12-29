@@ -20,10 +20,8 @@ class PacketFramer {
     private val inFlightAssemblies = ConcurrentHashMap<String, AssemblyState>()
 
     fun fragment(payload: ByteArray, mtu: Int): List<ByteArray> {
-        // Always use atomic 20-byte ATT frames (minimum mandatory BLE 4.0+ MTU = 23 -> 20B payload).
-        // This guarantees ZERO MTU mismatch, ZERO preparedWrite, and ZERO Read Blob (offset > 0)
-        // truncation across all Android OEMs (Samsung/Unisoc, Xiaomi/MediaTek, Pixel/Qualcomm).
-        val maxAttPayload = MIN_ATT_PAYLOAD
+        // Use negotiated MTU up to 180 bytes (fast 1-3 frame delivery); falls back to 20 bytes if MTU=23.
+        val maxAttPayload = (mtu - ATT_OVERHEAD_BYTES).coerceIn(MIN_ATT_PAYLOAD, MAX_SAFE_ATT_PAYLOAD)
         val maxChunkData = (maxAttPayload - HEADER_SIZE).coerceAtLeast(1)
         val totalChunks = ((payload.size + maxChunkData - 1) / maxChunkData).coerceAtLeast(1)
         require(totalChunks <= MAX_CHUNKS) { "Payload exceeds maximum frameable size" }
@@ -115,7 +113,7 @@ class PacketFramer {
         private const val HEADER_SIZE = 7
         private const val ATT_OVERHEAD_BYTES = 3
         private const val MIN_ATT_PAYLOAD = 20
-        private const val MAX_SAFE_ATT_PAYLOAD = 120
+        private const val MAX_SAFE_ATT_PAYLOAD = 180
         private const val MAX_CHUNKS = 512
         private const val ASSEMBLY_TIMEOUT_MS = 20_000L
     }

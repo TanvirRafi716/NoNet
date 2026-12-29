@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.util.Log
 import com.nonet.messenger.bluetooth.ble.BleAdvertiserManager
+import com.nonet.messenger.bluetooth.ble.BleDebugLog
 import com.nonet.messenger.bluetooth.ble.BlePermissionHelper
 import com.nonet.messenger.bluetooth.ble.BleScannerManager
 import com.nonet.messenger.bluetooth.ble.GattClientManager
@@ -193,6 +194,8 @@ class NoNetBluetoothController(
     }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
+        BleDebugLog.init(context)
+        BleDebugLog.log(TAG, "Controller init localId=${keystoreManager.localDeviceId}")
         permissionHelper.startMonitoring()
         scope.launch {
             settingsStore.settingsFlow.collect { settings ->
@@ -365,16 +368,8 @@ class NoNetBluetoothController(
                 receiverId = request.peerId,
                 localName = localUser?.username ?: "NoNet Node"
             )
-            // Path 1: Enqueue in GATT Server outbox (read-pull / wake-notify)
+            // Send HANDSHAKE_ACCEPT over the established single GATT link (Server Outbox Read-Pull + Wake-Notify)
             sendRawToAddress(request.bluetoothAddress, acceptPacket)
-
-            // Path 2: Open reverse GATT Client channel so Server -> Client ALSO uses proven writeCharacteristic(RX)
-            val remoteDevice = remoteDevices[request.bluetoothAddress]
-                ?: runCatching { permissionHelper.bluetoothAdapter?.getRemoteDevice(request.bluetoothAddress) }.getOrNull()
-            if (remoteDevice != null && !gattClientManager.isConnected(request.bluetoothAddress)) {
-                pendingAcceptPackets[request.bluetoothAddress] = acceptPacket
-                gattClientManager.connect(remoteDevice)
-            }
 
             _statusBanner.value = "Connected to ${request.username}"
             flushPendingAndCarryBufferToPeer(request.peerId)
@@ -617,6 +612,7 @@ class NoNetBluetoothController(
     ) {
         val address = device.address ?: return
         remoteDevices[address] = device
+        BleDebugLog.log(TAG, "RX type=${packet.type} id=${packet.messageId.take(8)} from=${packet.senderId.take(8)} to=${packet.receiverId.take(8)} viaClient=$fromGattClient addr=$address")
         when (packet.type) {
             PacketType.HELLO -> handleHandshakeHello(address, packet, fromGattClient)
             PacketType.HANDSHAKE_ACCEPT -> handleHandshakeAccept(address, packet, fromGattClient)
@@ -665,11 +661,6 @@ class NoNetBluetoothController(
                 localName = localUser?.username ?: "NoNet Node"
             )
             sendRawToAddress(address, accept)
-            val remoteDevice = remoteDevices[address]
-            if (remoteDevice != null && !gattClientManager.isConnected(address)) {
-                pendingAcceptPackets[address] = accept
-                gattClientManager.connect(remoteDevice)
-            }
             flushPendingAndCarryBufferToPeer(packet.senderId)
         } else {
             val req = PendingConnectionRequest(
@@ -748,6 +739,7 @@ class NoNetBluetoothController(
             connectedTrustedPeerIds = activeLinks.keys.toSet(),
             relayEnabled = currentSettings.relayEnabled
         )
+        BleDebugLog.log(TAG, "ROUTE type=${packet.type} id=${packet.messageId.take(8)} decision=${decision::class.simpleName} ${(decision as? RoutingDecision.Drop)?.reason.orEmpty()}")
 
         when (decision) {
             is RoutingDecision.DeliverLocally -> {
@@ -795,9 +787,11 @@ class NoNetBluetoothController(
             ciphertextBase64 = packet.encryptedPayload,
             messageId = packet.messageId
         ) ?: run {
+            BleDebugLog.log(TAG, "DECRYPT_FAIL id=${packet.messageId.take(8)} from=${packet.senderId.take(8)}")
             Log.w(TAG, "AES-GCM decryption failed for message ${packet.messageId}")
             return
         }
+        BleDebugLog.log(TAG, "DECRYPT_OK id=${packet.messageId.take(8)} len=${plaintext.length}")
 
         // Ensure sender exists in peers table for conversation display
         if (peerRepository.getPeer(packet.senderId) == null) {
@@ -861,13 +855,15 @@ class NoNetBluetoothController(
     ) {
         val encrypted = keystoreManager.encryptForPeer(receiverPublicKey, plaintext, messageId)
         val localUser = peerRepository.observeLocalUser().first()
+        val isDirect = activeLinks.containsKey(receiverId)
         val packet = MeshPacket(
             type = PacketType.DATA,
             messageId = messageId,
             senderId = keystoreManager.localDeviceId,
             receiverId = receiverId,
-            senderName = localUser?.username ?: "NoNet Node",
-            senderPublicKey = keystoreManager.localPublicKeyEncoded,
+            senderName = if (isDirect) "" else (localUser?.username ?: "NoNet Node"),
+            // Direct peers already exchanged public keys during handshake; omit 124B key for fast compact packets
+            senderPublicKey = if (isDirect) "" else keystoreManager.localPublicKeyEncoded,
             encryptedPayload = encrypted,
             timestamp = System.currentTimeMillis(),
             expiresAt = expiresAt,
@@ -1015,30 +1011,39 @@ class NoNetBluetoothController(
     }
 
     private suspend fun sendPacketToPeer(peerId: String, packet: MeshPacket): Boolean {
-        val link = activeLinks[peerId] ?: return false
+        val link = activeLinks[peerId] ?: run {
+            BleDebugLog.log(TAG, "TX_NO_LINK peer=${peerId.take(8)} type=${packet.type}")
+            return false
+        }
+        BleDebugLog.log(TAG, "TX_TRY peer=${peerId.take(8)} type=${packet.type} cAddr=${link.clientAddress} cConn=${link.clientAddress?.let { gattClientManager.isConnected(it) }} sAddr=${link.serverAddress} sConn=${link.serverAddress?.let { gattServerManager.hasConnectedClient(it) }}")
         // 1. Prefer proven outbound GATT Client writeCharacteristic(RX)
         link.clientAddress?.let { addr ->
             if (gattClientManager.isConnected(addr) && gattClientManager.sendPacket(addr, packet)) {
+                BleDebugLog.log(TAG, "TX_OK_CLIENT_1 addr=$addr type=${packet.type}")
                 return true
             }
         }
         // 2. Try serverAddress via GATT Client if reverse client is connected on that address
         link.serverAddress?.let { addr ->
             if (gattClientManager.isConnected(addr) && gattClientManager.sendPacket(addr, packet)) {
+                BleDebugLog.log(TAG, "TX_OK_CLIENT_2 addr=$addr type=${packet.type}")
                 return true
             }
         }
         // 3. Fall back to GATT Server outbox (Read-Pull + Wake-Notify)
         link.serverAddress?.let { addr ->
             if (gattServerManager.hasConnectedClient(addr) && gattServerManager.sendPacketToClient(addr, packet)) {
+                BleDebugLog.log(TAG, "TX_OK_SERVER_OUTBOX_1 addr=$addr type=${packet.type}")
                 return true
             }
         }
         link.clientAddress?.let { addr ->
             if (gattServerManager.hasConnectedClient(addr) && gattServerManager.sendPacketToClient(addr, packet)) {
+                BleDebugLog.log(TAG, "TX_OK_SERVER_OUTBOX_2 addr=$addr type=${packet.type}")
                 return true
             }
         }
+        BleDebugLog.log(TAG, "TX_ALL_FAILED peer=${peerId.take(8)} type=${packet.type}")
         return false
     }
 
