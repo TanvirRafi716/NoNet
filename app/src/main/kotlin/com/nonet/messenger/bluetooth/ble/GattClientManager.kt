@@ -247,9 +247,19 @@ class GattClientManager(
                 }
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
-                        Log.i(TAG, "Connected to GATT server $address, discovering services...")
+                        Log.i(TAG, "Connected to GATT server $address, requesting high priority & discovering services...")
+                        runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+                        if (runCatching { permissionHelper.bluetoothAdapter?.isLe2MPhySupported == true }.getOrDefault(false)) {
+                            runCatching {
+                                gatt.setPreferredPhy(
+                                    BluetoothDevice.PHY_LE_2M_MASK,
+                                    BluetoothDevice.PHY_LE_2M_MASK,
+                                    BluetoothDevice.PHY_OPTION_NO_PREFERRED
+                                )
+                            }
+                        }
                         scope.launch {
-                            delay(350L)
+                            delay(300L)
                             val ok = runCatching { gatt.discoverServices() }.getOrDefault(false)
                             if (!ok) {
                                 cleanup(address)
@@ -309,21 +319,26 @@ class GattClientManager(
                 val cccd = txChar.getDescriptor(BleConstants.CCCD_UUID)
                 if (cccd != null) {
                     scope.launch {
-                        delay(150L)
+                        // Retry CCCD subscription like bitchat-android: Android BLE stack can reject early writes
+                        var subscribed = false
                         val enableVal = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                        val started = runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                gatt.writeDescriptor(cccd, enableVal) == BluetoothStatusCodes.SUCCESS
-                            } else {
-                                cccd.value = enableVal
-                                gatt.writeDescriptor(cccd)
-                            }
-                        }.getOrDefault(false)
-                        if (!started) {
+                        repeat(4) {
+                            if (subscribed) return@repeat
+                            delay(150L)
+                            subscribed = runCatching {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    gatt.writeDescriptor(cccd, enableVal) == BluetoothStatusCodes.SUCCESS
+                                } else {
+                                    cccd.value = enableVal
+                                    gatt.writeDescriptor(cccd)
+                                }
+                            }.getOrDefault(false)
+                        }
+                        if (!subscribed) {
                             negotiateMtuThenReady(gatt, device)
                         } else {
                             // Fallback if OEM BLE stack never fires onDescriptorWrite
-                            delay(1_000L)
+                            delay(800L)
                             if (sessions[address]?.ready == false) {
                                 negotiateMtuThenReady(gatt, device)
                             }
@@ -410,18 +425,8 @@ class GattClientManager(
 
     @SuppressLint("MissingPermission")
     private fun negotiateMtuThenReady(gatt: BluetoothGatt, device: BluetoothDevice) {
-        val address = device.address
-        val requested = runCatching { gatt.requestMtu(BleConstants.REQUESTED_MTU) }.getOrDefault(false)
-        if (!requested) {
-            markChannelReadyOnce(device)
-            return
-        }
-        scope.launch {
-            delay(1_000L)
-            if (sessions[address]?.ready == false) {
-                markChannelReadyOnce(device)
-            }
-        }
+        // Atomic 20-byte frames + CONNECTION_PRIORITY_HIGH: skip fragile requestMtu(517)
+        markChannelReadyOnce(device)
     }
 
     private fun markChannelReadyOnce(device: BluetoothDevice) {
@@ -472,7 +477,13 @@ class GattClientManager(
         pendingWrites.remove(address)?.complete(BluetoothGatt.GATT_FAILURE)
         pendingReads.remove(address)?.complete(null)
         framer.clearSource(address)
-        runCatching { session?.gatt?.close() }
+        // Delay gatt.close() by 500ms (like bitchat-android) to prevent Android GATT 133 slot leaks
+        if (session != null) {
+            scope.launch {
+                delay(500L)
+                runCatching { session.gatt.close() }
+            }
+        }
     }
 
     companion object {

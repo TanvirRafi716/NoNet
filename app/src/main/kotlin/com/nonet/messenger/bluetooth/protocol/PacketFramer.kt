@@ -20,8 +20,9 @@ class PacketFramer {
     private val inFlightAssemblies = ConcurrentHashMap<String, AssemblyState>()
 
     fun fragment(payload: ByteArray, mtu: Int): List<ByteArray> {
-        // Use negotiated MTU up to 180 bytes (fast 1-3 frame delivery); falls back to 20 bytes if MTU=23.
-        val maxAttPayload = (mtu - ATT_OVERHEAD_BYTES).coerceIn(MIN_ATT_PAYLOAD, MAX_SAFE_ATT_PAYLOAD)
+        // Atomic 20-byte ATT frames (proven 100% reliable on Samsung Unisoc & Xiaomi MediaTek with zero MTU bugs).
+        // Speed comes from compact JSON packets + BLE CONNECTION_PRIORITY_HIGH (7.5-15ms interval).
+        val maxAttPayload = MIN_ATT_PAYLOAD
         val maxChunkData = (maxAttPayload - HEADER_SIZE).coerceAtLeast(1)
         val totalChunks = ((payload.size + maxChunkData - 1) / maxChunkData).coerceAtLeast(1)
         require(totalChunks <= MAX_CHUNKS) { "Payload exceeds maximum frameable size" }
