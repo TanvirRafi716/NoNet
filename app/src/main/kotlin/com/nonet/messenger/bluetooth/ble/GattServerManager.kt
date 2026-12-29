@@ -136,7 +136,7 @@ class GattServerManager(
                 if (!preparedWrite) {
                     val assembled = framer.onFrameReceived(device.address, value.copyOf())
                     if (assembled != null) {
-                        val packet = MeshPacket.fromJsonBytes(assembled)
+                        val packet = MeshPacket.fromWireBytes(assembled)
                         if (packet != null) {
                             onPacketReceived(device, packet)
                         }
@@ -248,7 +248,7 @@ class GattServerManager(
         val device = connectedClients[address] ?: return false
 
         val mtu = clientMtus[address] ?: BleConstants.DEFAULT_MTU
-        val frames = framer.fragment(packet.toJsonBytes(), mtu)
+        val frames = framer.fragment(packet.toWireBytes(), mtu)
         val queue = outboxQueues.computeIfAbsent(address) { ConcurrentLinkedQueue() }
         frames.forEach { queue.offer(it) }
 

@@ -44,4 +44,32 @@ class PacketFramerTest {
 
         assertArrayEquals(payload, assembled)
     }
+
+    @Test
+    fun `binary wire protocol round trips cleanly and is smaller than json`() {
+        val packet = MeshPacket(
+            type = PacketType.DATA,
+            messageId = "msg-binary-01",
+            senderId = "596fa18735716567",
+            receiverId = "4d46f1c96560cbc4",
+            encryptedPayload = "aGVsbG8gd29ybGQgY2lwaGVydGV4dA==",
+            timestamp = 1798528720000L,
+            expiresAt = 1798615120000L,
+            ttl = 4,
+            hopCount = 0,
+            lastHopId = "596fa18735716567"
+        )
+
+        val binary = packet.toWireBytes()
+        val json = packet.toJsonBytes()
+        assertTrue("Binary (${binary.size}B) should be smaller than JSON (${json.size}B)", binary.size < json.size)
+
+        val decoded = MeshPacket.fromWireBytes(binary)
+        assertNotNull(decoded)
+        assertTrue(decoded == packet)
+
+        // JSON fallback still decodes
+        val decodedJson = MeshPacket.fromWireBytes(json)
+        assertTrue(decodedJson == packet)
+    }
 }

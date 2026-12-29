@@ -48,6 +48,7 @@ class GattClientManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private data class ClientSession(
+        val linkId: String,
         val device: BluetoothDevice,
         val gatt: BluetoothGatt,
         var rxChar: BluetoothGattCharacteristic? = null,
@@ -82,11 +83,12 @@ class GattClientManager(
         }
 
         return try {
-            val callback = createCallback(device)
+            val linkId = java.util.UUID.randomUUID().toString()
+            val callback = createCallback(device, linkId)
             val gatt = device.connectGatt(context, autoConnect, callback, BluetoothDevice.TRANSPORT_LE)
                 ?: return false
-            sessions[address] = ClientSession(device = device, gatt = gatt, retriedOn133 = isRetry)
-            Log.i(TAG, "Initiated BLE GATT connection to $address (retry=$isRetry, autoConnect=$autoConnect)")
+            sessions[address] = ClientSession(linkId = linkId, device = device, gatt = gatt, retriedOn133 = isRetry)
+            Log.i(TAG, "Initiated BLE GATT connection to $address (link=$linkId, retry=$isRetry, autoConnect=$autoConnect)")
             true
         } catch (e: SecurityException) {
             Log.e(TAG, "Missing BLUETOOTH_CONNECT permission", e)
@@ -137,7 +139,7 @@ class GattClientManager(
         val rxChar = session.rxChar ?: return false
         if (!session.ready) return false
 
-        val frames = framer.fragment(packet.toJsonBytes(), session.mtu)
+        val frames = framer.fragment(packet.toWireBytes(), session.mtu)
         return session.gattOpMutex.withLock {
             for (frame in frames) {
                 val deferred = CompletableDeferred<Int>()
@@ -201,7 +203,7 @@ class GattClientManager(
                 readsThisBurst++
                 val assembled = framer.onFrameReceived(address, value)
                 if (assembled != null) {
-                    val packet = MeshPacket.fromJsonBytes(assembled)
+                    val packet = MeshPacket.fromWireBytes(assembled)
                     if (packet != null) {
                         onPacketReceived(session.device, packet)
                     }
@@ -224,12 +226,15 @@ class GattClientManager(
         }
     }
 
-    private fun createCallback(device: BluetoothDevice): BluetoothGattCallback {
+    private fun createCallback(device: BluetoothDevice, linkId: String): BluetoothGattCallback {
         val address = device.address
+        fun isCurrentLink(): Boolean = sessions[address]?.linkId == linkId
+
         return object : BluetoothGattCallback() {
 
             @SuppressLint("MissingPermission")
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (!isCurrentLink()) return
                 if (status != BluetoothGatt.GATT_SUCCESS && newState != BluetoothProfile.STATE_CONNECTED) {
                     Log.w(TAG, "GATT error status=$status on $address")
                     val canRetry = status == 133 && sessions[address]?.retriedOn133 == false
@@ -281,8 +286,22 @@ class GattClientManager(
             }
 
             @SuppressLint("MissingPermission")
+            override fun onServiceChanged(gatt: BluetoothGatt) {
+                if (!isCurrentLink()) return
+                Log.i(TAG, "Remote services changed on $address; rediscovering...")
+                sessions[address]?.ready = false
+                scope.launch {
+                    delay(250L)
+                    if (isCurrentLink()) {
+                        runCatching { gatt.discoverServices() }
+                    }
+                }
+            }
+
+            @SuppressLint("MissingPermission")
             @Suppress("DEPRECATION")
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (!isCurrentLink()) return
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     cleanup(address)
                     onDisconnected(address)
@@ -466,7 +485,7 @@ class GattClientManager(
         }
         val safeCopy = value.copyOf()
         val assembled = framer.onFrameReceived(device.address, safeCopy) ?: return
-        val packet = MeshPacket.fromJsonBytes(assembled) ?: return
+        val packet = MeshPacket.fromWireBytes(assembled) ?: return
         onPacketReceived(device, packet)
     }
 

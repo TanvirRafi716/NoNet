@@ -57,7 +57,7 @@ class NoNetBluetoothController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val advertiserManager = BleAdvertiserManager(permissionHelper)
-    private val scannerManager = BleScannerManager(permissionHelper, scope)
+    private val scannerManager = BleScannerManager(context, permissionHelper, scope)
     private val meshRouter = MeshRouter(localDeviceId = keystoreManager.localDeviceId)
     private val notificationHelper = MessageNotificationHelper(context)
 

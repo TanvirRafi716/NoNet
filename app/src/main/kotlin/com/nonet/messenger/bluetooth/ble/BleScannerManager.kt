@@ -6,6 +6,8 @@ import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.BatteryManager
 import android.os.ParcelUuid
 import android.util.Log
 import com.nonet.messenger.bluetooth.protocol.BleConstants
@@ -37,6 +39,7 @@ data class RawBleDiscovery(
  * displaying ONLY real NoNet devices. Never generates mock or simulated devices.
  */
 class BleScannerManager(
+    private val context: Context,
     private val permissionHelper: BlePermissionHelper,
     private val scope: CoroutineScope
 ) {
@@ -96,8 +99,9 @@ class BleScannerManager(
         if (_isScanning.value) return true
 
         scanner = bleScanner
+        val adaptiveScanMode = resolveAdaptiveScanMode()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(adaptiveScanMode)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
             .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
@@ -192,6 +196,18 @@ class BleScannerManager(
                 val removed = _discoveredMap.entries.removeIf { it.value.lastSeenMs < cutoff }
                 if (removed) publishList()
             }
+        }
+    }
+
+    private fun resolveAdaptiveScanMode(): Int {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            ?: return ScanSettings.SCAN_MODE_LOW_LATENCY
+        val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = bm.isCharging
+        return when {
+            charging || level >= 40 || level < 0 -> ScanSettings.SCAN_MODE_LOW_LATENCY
+            level >= 20 -> ScanSettings.SCAN_MODE_BALANCED
+            else -> ScanSettings.SCAN_MODE_LOW_POWER
         }
     }
 
