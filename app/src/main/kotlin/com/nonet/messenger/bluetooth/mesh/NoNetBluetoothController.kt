@@ -810,15 +810,17 @@ class NoNetBluetoothController(
             )
         }
 
+        val now = System.currentTimeMillis()
+        val safeTimestamp = if (kotlin.math.abs(packet.timestamp - now) > 10 * 60 * 1000L) now else packet.timestamp
         val inserted = messagingRepository.saveIncomingMessage(
             messageId = packet.messageId,
             senderId = packet.senderId,
             receiverId = packet.receiverId,
             plaintext = plaintext,
-            timestamp = packet.timestamp,
+            timestamp = safeTimestamp,
             hopCount = packet.hopCount,
             ttl = packet.ttl,
-            expiresAt = packet.expiresAt
+            expiresAt = now + BleConstants.MESSAGE_EXPIRATION_MS
         )
 
         if (inserted) {

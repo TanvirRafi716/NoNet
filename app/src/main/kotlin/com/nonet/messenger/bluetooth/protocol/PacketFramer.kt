@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PacketFramer {
 
-    private val packetCounter = AtomicInteger(1)
+    private val packetCounter = AtomicInteger((System.nanoTime() and 0x7FFF).toInt().coerceAtLeast(1))
     private val inFlightAssemblies = ConcurrentHashMap<String, AssemblyState>()
 
     fun fragment(payload: ByteArray, mtu: Int): List<ByteArray> {

@@ -58,7 +58,9 @@ class CryptoEngineTest {
 
         assertTrue(guard.acceptIfFresh("m1", now - 1000, now + 60_000, now))
         assertFalse(guard.acceptIfFresh("m1", now - 1000, now + 60_000, now))
-        assertFalse(guard.acceptIfFresh("m-expired", now - 5000, now - 1, now))
-        assertFalse(guard.acceptIfFresh("m-future", now + 26 * 60 * 60_000L, now + 48 * 60 * 60_000L, now))
+        // Offline clock-skew resilience: valid packet from a peer with a different system clock is accepted
+        assertTrue(guard.acceptIfFresh("m-skew", now - 48 * 60 * 60_000L, now - 24 * 60 * 60_000L, now))
+        // Self-inconsistent expired packet (expiresAt <= timestamp) is rejected
+        assertFalse(guard.acceptIfFresh("m-invalid", now, now - 1, now))
     }
 }
