@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer right wireless arc (#B6F36A) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68.5,33.5 A25,25 0 0,1 68.5,74.5"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#B6F36A" />
+
+    <!-- Outer left wireless arc (#B6F36A) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M39.5,74.5 A25,25 0 0,1 39.5,33.5"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#B6F36A" />
+
+    <!-- Inner right wireless arc (#75D6A0) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M63,41.5 A15.5,15.5 0 0,1 63,66.5"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#75D6A0" />
+
+    <!-- Inner left wireless arc (#75D6A0) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45,66.5 A15.5,15.5 0 0,1 45,41.5"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#75D6A0" />
+
+    <!-- Core NoNet node dot -->
+    <path
+        android:fillColor="#B6F36A"
+        android:pathData="M54,47 A7,7 0 1,0 54,61 A7,7 0 1,0 54,47 Z" />
+</vector>
